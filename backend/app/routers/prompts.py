@@ -1,12 +1,13 @@
 import time
 import random
+import re
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, case, Integer, BigInteger, cast
 from datetime import datetime, timedelta
 from sqlalchemy.sql.expression import func
 from ..database import get_db, is_sqlite
-from ..models import Category, Prompt
+from ..models import Category, Prompt, PromptBehavior
 from ..schemas.models_schema import CategoryResponse, PromptResponse
 from ..services.s3 import normalize_image_url
 
@@ -17,6 +18,95 @@ router = APIRouter(
 
 # In-memory session seed cache for backend-only smooth pagination per client
 _session_seed_cache: dict[str, tuple[int, float]] = {}
+
+
+def _get_device_id(request: Request) -> str | None:
+    """Accept only the app's anonymous installation ID; never fall back to IP."""
+    device_id = request.headers.get("x-device-id", "").strip()
+    if re.fullmatch(r"[A-Za-z0-9_-]{16,128}", device_id):
+        return device_id
+    return None
+
+
+def _record_behavior(db: Session, device_id: str | None, prompt_id: int, action: str) -> None:
+    """Update one compact history row instead of storing an ever-growing event log."""
+    if not device_id:
+        return
+
+    now = datetime.utcnow()
+    behavior = db.query(PromptBehavior).filter(
+        PromptBehavior.device_id == device_id,
+        PromptBehavior.prompt_id == prompt_id,
+    ).first()
+    if behavior is None:
+        behavior = PromptBehavior(
+            device_id=device_id,
+            prompt_id=prompt_id,
+            seen_count=0,
+            view_count=0,
+            copy_count=0,
+            favorite_count=0,
+            first_seen_at=now,
+            last_seen_at=now,
+        )
+        db.add(behavior)
+
+    if action == "shown":
+        behavior.seen_count += 1
+        behavior.last_seen_at = now
+    elif action == "view":
+        behavior.view_count += 1
+        behavior.last_seen_at = now
+        behavior.last_interacted_at = now
+    elif action == "copy":
+        behavior.copy_count += 1
+        behavior.last_interacted_at = now
+    elif action == "favorite":
+        behavior.favorite_count += 1
+        behavior.last_interacted_at = now
+
+
+def _build_personalization_boost(db: Session, device_id: str | None):
+    """Prefer relevant categories but make recently shown prompts less likely to repeat."""
+    if not device_id:
+        return None
+
+    history = db.query(PromptBehavior, Prompt.category_id).join(
+        Prompt, Prompt.id == PromptBehavior.prompt_id
+    ).filter(PromptBehavior.device_id == device_id).all()
+    if not history:
+        return None
+
+    now = datetime.utcnow()
+    category_scores: dict[int, int] = {}
+    recent_prompt_ids: list[int] = []
+    for behavior, category_id in history:
+        # Copy/favorite signals are much stronger than a passive impression.
+        score = (behavior.view_count * 1) + (behavior.copy_count * 5) + (behavior.favorite_count * 8)
+        if score:
+            age_days = (now - (behavior.last_interacted_at or behavior.last_seen_at)).days
+            if age_days <= 7:
+                score *= 2
+            category_scores[category_id] = category_scores.get(category_id, 0) + score
+        if (now - behavior.last_seen_at) <= timedelta(days=3):
+            recent_prompt_ids.append(behavior.prompt_id)
+
+    category_cases = [
+        (Prompt.category_id == category_id, min(score * 12, 300))
+        for category_id, score in category_scores.items()
+    ]
+    category_boost = case(*category_cases, else_=0).cast(Integer) if category_cases else 0
+    # A prompt already surfaced in the last 3 days can still appear, but only after new choices.
+    repeat_penalty = case((Prompt.id.in_(recent_prompt_ids), -650), else_=90).cast(Integer) if recent_prompt_ids else 90
+    return category_boost + repeat_penalty
+
+
+def _record_shown_prompts(db: Session, device_id: str | None, prompt_ids: list[int]) -> None:
+    if not device_id:
+        return
+    for prompt_id in prompt_ids:
+        _record_behavior(db, device_id, prompt_id, "shown")
+    db.commit()
 
 def _get_or_create_seed(request: Request, page: int, explicit_seed: int | None = None, key_prefix: str = "") -> int:
     """
@@ -184,6 +274,7 @@ def get_prompts(
     # Compute total count for pagination and count badges
     total_count = query.count()
     response.headers["X-Total-Count"] = str(total_count)
+    device_id = _get_device_id(request)
     
     # Resolve Seed for pagination consistency (backend-handled session cache)
     seed_val = _get_or_create_seed(
@@ -200,6 +291,10 @@ def get_prompts(
     # 'popular', 'random', 'default', 'views' all use prioritized random distribution (trending + new first + fresh shuffle)
     if order in ("popular", "random", "default", "views"):
         priority_rank = _build_prioritized_ordering(db, seed_val, only_trending=False)
+        personalization_boost = _build_personalization_boost(db, device_id)
+        if personalization_boost is not None:
+            priority_rank = priority_rank + personalization_boost
+            response.headers["X-Personalized"] = "true"
         query = query.order_by(priority_rank.desc(), Prompt.id.desc())
     elif order == "oldest":
         query = query.order_by(Prompt.id.asc())
@@ -227,6 +322,8 @@ def get_prompts(
 
     offset = (page - 1) * limit
     prompts = query.offset(offset).limit(limit).all()
+    # Keep a compact anonymous history so the next session promotes fresh prompts.
+    _record_shown_prompts(db, device_id, [prompt.id for prompt in prompts])
     
     # Dynamically normalize image_url to CDN if configured and calculate score
     now = datetime.utcnow()
@@ -263,6 +360,7 @@ def get_trending_prompts(
     response.headers["Expires"] = "0"
     
     query = db.query(Prompt).filter(Prompt.is_trending == True)
+    device_id = _get_device_id(request)
     
     # Hide inactive AWS S3 images from frontend mobile app
     if not include_all:
@@ -285,6 +383,10 @@ def get_trending_prompts(
     # Apply Ordering: Default is prioritized random shuffle
     if order in ("popular", "random", "default", "views"):
         priority_rank = _build_prioritized_ordering(db, seed_val, only_trending=True)
+        personalization_boost = _build_personalization_boost(db, device_id)
+        if personalization_boost is not None:
+            priority_rank = priority_rank + personalization_boost
+            response.headers["X-Personalized"] = "true"
         query = query.order_by(priority_rank.desc(), Prompt.id.desc())
     elif order == "latest":
         query = query.order_by(Prompt.id.desc())
@@ -296,6 +398,7 @@ def get_trending_prompts(
 
     offset = (page - 1) * limit
     prompts = query.offset(offset).limit(limit).all()
+    _record_shown_prompts(db, device_id, [prompt.id for prompt in prompts])
     now = datetime.utcnow()
     for p in prompts:
         p.image_url = normalize_image_url(p.image_url)
@@ -312,7 +415,7 @@ def get_trending_prompts(
 
 # ── Increment Prompt View Count (App view) ──
 @router.post("/prompts/{id}/view", status_code=status.HTTP_200_OK)
-def increment_prompt_view(id: int, db: Session = Depends(get_db)):
+def increment_prompt_view(id: int, request: Request, db: Session = Depends(get_db)):
     prompt = db.query(Prompt).filter(Prompt.id == id).first()
     if not prompt:
         raise HTTPException(
@@ -320,13 +423,14 @@ def increment_prompt_view(id: int, db: Session = Depends(get_db)):
             detail="Prompt not found"
         )
     prompt.view_count += 1
+    _record_behavior(db, _get_device_id(request), id, "view")
     db.commit()
     return {"message": "View count incremented successfully", "views": prompt.view_count}
 
 
 # ── Increment Prompt Copy Count (App view) ──
 @router.post("/prompts/{id}/copy", status_code=status.HTTP_200_OK)
-def increment_prompt_copy(id: int, db: Session = Depends(get_db)):
+def increment_prompt_copy(id: int, request: Request, db: Session = Depends(get_db)):
     prompt = db.query(Prompt).filter(Prompt.id == id).first()
     if not prompt:
         raise HTTPException(
@@ -334,13 +438,14 @@ def increment_prompt_copy(id: int, db: Session = Depends(get_db)):
             detail="Prompt not found"
         )
     prompt.copy_count += 1
+    _record_behavior(db, _get_device_id(request), id, "copy")
     db.commit()
     return {"message": "Copy count incremented successfully", "copies": prompt.copy_count}
 
 
 # ── Increment Prompt Favorite Count (App view) ──
 @router.post("/prompts/{id}/favorite", status_code=status.HTTP_200_OK)
-def increment_prompt_favorite(id: int, db: Session = Depends(get_db)):
+def increment_prompt_favorite(id: int, request: Request, db: Session = Depends(get_db)):
     prompt = db.query(Prompt).filter(Prompt.id == id).first()
     if not prompt:
         raise HTTPException(
@@ -348,5 +453,6 @@ def increment_prompt_favorite(id: int, db: Session = Depends(get_db)):
             detail="Prompt not found"
         )
     prompt.favorite_count += 1
+    _record_behavior(db, _get_device_id(request), id, "favorite")
     db.commit()
     return {"message": "Favorite count incremented successfully", "favorites": prompt.favorite_count}

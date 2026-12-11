@@ -90,7 +90,7 @@ export const OnboardingScreen = () => {
       if (!AdState.isAdShowing) {
         navigateToMain();
       }
-    }, 2200);
+    }, 3500);
 
     // If an App Open ad opened during splash, wait until user closes it before navigating
     const adCloseSub = DeviceEventEmitter.addListener('appOpenAdClosed', () => {

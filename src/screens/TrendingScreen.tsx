@@ -114,8 +114,8 @@ const AnimatedTrendingCard = React.memo(({
         <View style={styles.cardInfoOverlay}>
           <View style={styles.cardFooter}>
             <View style={styles.ratingWrap}>
-              <Icon name="star" size={10} color="#FFB300" />
-              <Text style={styles.ratingText}>{item.score || 0}</Text>
+              <Icon name="content-copy" size={10} color="#A15DFB" />
+              <Text style={styles.ratingText}>{item.copyCount || 0}</Text>
             </View>
             <TouchableOpacity
               onPress={() => toggleFavorite(item)}

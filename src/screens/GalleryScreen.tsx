@@ -13,6 +13,7 @@ import {
   RefreshControl,
   Modal,
   ScrollView,
+  Linking,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { mockPrompts, PromptItem } from '../data/mockPrompts';
@@ -32,6 +33,13 @@ const CARD_WIDTH = (width - 40) / 3;
 const IMAGE_HEIGHT = CARD_WIDTH * 1.50;
 
 const CATEGORIES = ['All', 'Art', 'Photography', 'Illustration', '3D Render', 'Anime'];
+
+const buildCategoryList = (categories: ApiCategory[]) => [
+  'All',
+  'For You',
+  'Trending',
+  ...categories.map(category => category.name),
+];
 
 const mapCategory = (itemCat: string) => {
   if (itemCat === 'Cyberpunk') return 'Anime';
@@ -121,8 +129,8 @@ const AnimatedCard = React.memo(({ item, index, navigation, toggleFavorite, isFa
         <View style={styles.cardInfoOverlay}>
           <View style={styles.cardFooter}>
             <View style={styles.ratingWrap}>
-              <Icon name="star" size={10} color="#FFB300" />
-              <Text style={styles.ratingText}>{item.score || 0}</Text>
+              <Icon name="content-copy" size={10} color="#A15DFB" />
+              <Text style={styles.ratingText}>{item.copyCount || 0}</Text>
             </View>
             <TouchableOpacity
               onPress={() => toggleFavorite(item)}
@@ -149,6 +157,7 @@ export const GalleryScreen = () => {
     setDrawerOpen,
     preloadedPrompts,
     preloadedCategories,
+    categoryAffinities,
   } = useAppContext();
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
@@ -167,14 +176,15 @@ export const GalleryScreen = () => {
   );
   const [categories, setCategories] = useState<string[]>(
     preloadedCategories.length > 0
-      ? ['All', 'Trending', ...preloadedCategories.map(c => c.name)]
-      : ['All', 'Trending']
+      ? buildCategoryList(preloadedCategories)
+      : ['All', 'For You', 'Trending']
   );
   const [loading, setLoading] = useState(preloadedPrompts.length === 0);
   const [refreshing, setRefreshing] = useState(false);
   const [dbCategories, setDbCategories] = useState<ApiCategory[]>(
     preloadedCategories.length > 0 ? preloadedCategories : []
   );
+  const hasPersonalization = Object.keys(categoryAffinities).length > 0;
 
   const isInitialMount = useRef(true);
 
@@ -194,7 +204,7 @@ export const GalleryScreen = () => {
       setPrompts(preloadedPrompts);
       if (preloadedCategories.length > 0) {
         setDbCategories(preloadedCategories);
-        setCategories(['All', 'Trending', ...preloadedCategories.map(c => c.name)]);
+        setCategories(buildCategoryList(preloadedCategories));
       }
       setLoading(false);
     }
@@ -234,7 +244,7 @@ export const GalleryScreen = () => {
   };
 
   const shufflePrompts = () => {
-    setSortBy('default');
+    setSortBy('random');
     setPrompts((prevPrompts) => {
       const shuffled = [...prevPrompts];
       for (let i = shuffled.length - 1; i > 0; i--) {
@@ -258,20 +268,26 @@ export const GalleryScreen = () => {
 
       if (selectedCategory === 'Trending') {
         isTrendingFilter = true;
-      } else if (selectedCategory !== 'All') {
+      } else if (selectedCategory !== 'All' && selectedCategory !== 'For You') {
         const found = dbCategories.find(c => c.name.toLowerCase() === selectedCategory.toLowerCase());
         if (found) catId = found.id;
       }
 
+      // Personalised home sessions start from the newest server content, then
+      // category affinity ranks that fresh set for the user.
+      const personalizedHomeRequest = selectedCategory === 'All'
+        && !searchStr.trim()
+        && hasPersonalization;
+      const requestOrder = personalizedHomeRequest ? 'latest' : orderStr;
+
       const [cats, pts] = await Promise.all([
         dbCategories.length === 0 ? fetchCategories() : Promise.resolve(dbCategories),
-        fetchPrompts(catId, searchStr.trim() || undefined, isTrendingFilter, pageNum, PAGE_LIMIT, orderStr)
+        fetchPrompts(catId, searchStr.trim() || undefined, isTrendingFilter, pageNum, PAGE_LIMIT, requestOrder)
       ]);
 
       if (dbCategories.length === 0 && cats && cats.length > 0) {
         setDbCategories(cats);
-        const categoryNames = ['All', 'Trending', ...cats.map(c => c.name)];
-        setCategories(categoryNames);
+        setCategories(buildCategoryList(cats));
       }
 
       const currentCats = dbCategories.length > 0 ? dbCategories : cats;
@@ -315,8 +331,8 @@ export const GalleryScreen = () => {
           if (selectedCategory === 'All' && !searchStr.trim()) {
             const mappedMock = mockPrompts.map((p, idx) => ({
               ...p,
-              viewCount: p.viewCount || Math.floor(Math.random() * 1000) + 100,
-              copyCount: p.copyCount || Math.floor(Math.random() * 500) + 10,
+              viewCount: p.viewCount || 0,
+              copyCount: p.copyCount || 0,
               isTrending: idx < 6
             }));
             setPrompts(mappedMock.slice(0, PAGE_LIMIT));
@@ -334,8 +350,8 @@ export const GalleryScreen = () => {
       if (pageNum === 1) {
         const mappedMock = mockPrompts.map((p, idx) => ({
           ...p,
-          viewCount: p.viewCount || Math.floor(Math.random() * 1000) + 100,
-          copyCount: p.copyCount || Math.floor(Math.random() * 500) + 10,
+          viewCount: p.viewCount || 0,
+          copyCount: p.copyCount || 0,
           isTrending: idx < 6
         }));
         setPrompts(mappedMock.slice(0, PAGE_LIMIT));
@@ -361,6 +377,9 @@ export const GalleryScreen = () => {
     setPage(1);
     setHasMore(true);
     loadData(1, false, debouncedSearchQuery, sortBy);
+    // A favourite changes personalisation preferences, not the selected filter.
+    // Do not refetch/reset the grid for that local UI action; the current list
+    // remains stable and the updated preference is used on the next feed load.
   }, [selectedCategory, debouncedSearchQuery, sortBy]);
 
   const onRefresh = () => {
@@ -383,7 +402,7 @@ export const GalleryScreen = () => {
       item.category.toLowerCase().includes(debouncedSearchQuery.toLowerCase());
 
     let matchesCategory = false;
-    if (selectedCategory === 'All') {
+    if (selectedCategory === 'All' || selectedCategory === 'For You') {
       matchesCategory = true;
     } else if (selectedCategory === 'Trending') {
       matchesCategory = Boolean(item.isTrending);
@@ -394,7 +413,20 @@ export const GalleryScreen = () => {
     return matchesSearch && matchesCategory;
   });
 
-  const sortedPrompts = filteredPrompts; // Now sorted strictly via backend API!
+  const topPreferredCategory = Object.entries(categoryAffinities)
+    .sort(([, firstScore], [, secondScore]) => secondScore - firstScore)[0]?.[0];
+  const shouldPersonalizeFeed = Boolean(topPreferredCategory)
+    && !debouncedSearchQuery.trim()
+    && (selectedCategory === 'All' || selectedCategory === 'For You');
+
+  const sortedPrompts = shouldPersonalizeFeed
+    ? [...filteredPrompts].sort((first, second) => {
+      const firstAffinity = categoryAffinities[first.category.toLocaleLowerCase()] || 0;
+      const secondAffinity = categoryAffinities[second.category.toLocaleLowerCase()] || 0;
+      if (secondAffinity !== firstAffinity) return secondAffinity - firstAffinity;
+      return (second.score || 0) - (first.score || 0);
+    })
+    : filteredPrompts;
 
   const insets = useSafeAreaInsets();
 
@@ -412,8 +444,12 @@ export const GalleryScreen = () => {
           </Text>
         </View>
 
-        <TouchableOpacity style={styles.headerBtn}>
-          <Icon name="crown" size={24} color="#8A2BE2" />
+        <TouchableOpacity
+          style={styles.headerBtn}
+          onPress={() => Linking.openURL('https://wa.me/919407891048?text=Hi%2C%20I%20need%20help%20with%20Pro%20Prompt%20Generator.')}
+          accessibilityLabel="WhatsApp support"
+        >
+          <Icon name="whatsapp" size={25} color="#25D366" />
         </TouchableOpacity>
       </View>
 
@@ -538,6 +574,24 @@ export const GalleryScreen = () => {
           }
           onEndReached={handleLoadMore}
           onEndReachedThreshold={0.5}
+          ListHeaderComponent={shouldPersonalizeFeed ? (
+            <TouchableOpacity
+              style={styles.personalizedFeedCard}
+              activeOpacity={0.85}
+              onPress={() => setSelectedCategory('For You')}
+            >
+              <View style={styles.personalizedFeedIcon}>
+                <Icon name="crown" size={19} color="#FFD166" />
+              </View>
+              <View style={styles.personalizedFeedCopy}>
+                <Text style={styles.personalizedFeedTitle}>Picked for you</Text>
+                <Text style={styles.personalizedFeedSubtitle}>
+                  Because you liked {topPreferredCategory}
+                </Text>
+              </View>
+              <Icon name="chevron-right" size={22} color="#C8A8FF" />
+            </TouchableOpacity>
+          ) : null}
           ListFooterComponent={
             loadingMore ? (
               <View style={{ paddingVertical: 18, alignItems: 'center' }}>
@@ -831,6 +885,27 @@ const styles = StyleSheet.create({
 
   // Grid
   gridContent: { paddingHorizontal: 16, paddingTop: 6, paddingBottom: 30 },
+  personalizedFeedCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 14,
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: 'rgba(138, 43, 226, 0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(184, 126, 255, 0.36)',
+  },
+  personalizedFeedIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#8A2BE2',
+  },
+  personalizedFeedCopy: { flex: 1, marginLeft: 10 },
+  personalizedFeedTitle: { color: '#FFF', fontSize: 14, fontWeight: '800' },
+  personalizedFeedSubtitle: { color: '#D7C3FF', fontSize: 12, marginTop: 2 },
   row: { justifyContent: 'flex-start', gap: 8 },
 
   // Card

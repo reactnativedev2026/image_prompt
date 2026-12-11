@@ -10,10 +10,12 @@ const interstitial = InterstitialAd.createForAdRequest(interstitialAdUnitId, {
   requestNonPersonalizedAdsOnly: false,
 });
 import { AdState } from '../utils/adState';
+import { syncPersonalizedNotifications } from '../utils/notifications';
 
 const CACHE_CATEGORIES_KEY = 'CACHE_CATEGORIES_V1';
 const CACHE_HOME_PROMPTS_KEY = 'CACHE_HOME_PROMPTS_V1';
 const CACHE_TRENDING_PROMPTS_KEY = 'CACHE_TRENDING_PROMPTS_V1';
+const CATEGORY_AFFINITIES_KEY = 'CATEGORY_AFFINITIES_V1';
 
 interface AppContextProps {
   favorites: PromptItem[];
@@ -35,6 +37,8 @@ interface AppContextProps {
   isPreloaded: boolean;
   preloadData: () => Promise<void>;
   showInterstitialAd: () => void;
+  categoryAffinities: Record<string, number>;
+  recordPromptEngagement: (category: string, weight?: number) => void;
 }
 
 const AppContext = createContext<AppContextProps | undefined>(undefined);
@@ -48,10 +52,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [preloadedCategories, setPreloadedCategories] = useState<ApiCategory[]>([]);
   const [preloadedTrending, setPreloadedTrending] = useState<PromptItem[]>([]);
   const [isPreloaded, setIsPreloaded] = useState<boolean>(false);
+  const [categoryAffinities, setCategoryAffinities] = useState<Record<string, number>>({});
   const actionCount = React.useRef(0);
 
   useEffect(() => {
     loadData();
+
+    AsyncStorage.getItem(CATEGORY_AFFINITIES_KEY)
+      .then(value => setCategoryAffinities(value ? JSON.parse(value) : {}))
+      .catch(() => setCategoryAffinities({}));
 
     let retryTimeout: ReturnType<typeof setTimeout> | null = null;
 
@@ -92,6 +101,25 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       unsubscribeError();
     };
   }, []);
+
+  const recordPromptEngagement = (category: string, weight: number = 1) => {
+    const key = category.trim().toLocaleLowerCase();
+    if (!key) return;
+
+    setCategoryAffinities(previous => {
+      const next = {
+        ...previous,
+        [key]: Math.min((previous[key] || 0) + weight, 100),
+      };
+      AsyncStorage.setItem(CATEGORY_AFFINITIES_KEY, JSON.stringify(next)).catch(() => {});
+      const preferredCategory = Object.entries(next)
+        .sort(([, firstScore], [, secondScore]) => secondScore - firstScore)[0]?.[0];
+      if (preferredCategory) {
+        syncPersonalizedNotifications(preferredCategory).catch(() => {});
+      }
+      return next;
+    });
+  };
 
   const showInterstitialAd = () => {
     actionCount.current += 1;
@@ -212,6 +240,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         newFavs = favorites.filter(f => f.id !== item.id);
       } else {
         newFavs = [...favorites, item];
+        // Saving is a stronger preference signal than browsing or copying.
+        recordPromptEngagement(item.category, 3);
       }
       setFavorites(newFavs);
       await AsyncStorage.setItem('FAV_PROMPTS', JSON.stringify(newFavs));
@@ -263,6 +293,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       isPreloaded,
       preloadData,
       showInterstitialAd,
+      categoryAffinities,
+      recordPromptEngagement,
     }}>
       {children}
     </AppContext.Provider>

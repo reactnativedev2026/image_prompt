@@ -10,6 +10,7 @@ import {
   ScrollView,
   Modal,
   Image,
+  Linking,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import LinearGradient from 'react-native-linear-gradient';
@@ -83,6 +84,11 @@ export const CustomDrawer = () => {
     }
   };
 
+  const openWhatsAppSupport = () => {
+    handleClose();
+    Linking.openURL('https://wa.me/919407891048?text=Hi%2C%20I%20need%20help%20with%20Pro%20Prompt%20Generator.');
+  };
+
   if (!visible) return null;
 
   return (
@@ -135,6 +141,11 @@ export const CustomDrawer = () => {
               <TouchableOpacity style={styles.menuItem} onPress={() => navigateTo('Settings')}>
                 <Icon name="cog-outline" size={22} color="#A15DFB" />
                 <Text style={styles.menuLabel}>Settings</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity style={styles.menuItem} onPress={openWhatsAppSupport}>
+                <Icon name="whatsapp" size={22} color="#25D366" />
+                <Text style={styles.menuLabel}>WhatsApp Support</Text>
               </TouchableOpacity>
 
               <View style={styles.divider} />

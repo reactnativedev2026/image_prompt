@@ -67,13 +67,6 @@ const App = () => {
   useEffect(() => {
     initI18n();
 
-    // Initialize Mobile Ads SDK properly
-    mobileAds()
-      .initialize()
-      .catch((err) => {
-        console.log('MobileAds initialization error:', err);
-      });
-
     let appOpenRetryTimeout: ReturnType<typeof setTimeout> | null = null;
 
     // Setup App Open Ads listeners
@@ -115,8 +108,15 @@ const App = () => {
       }, 30000);
     });
 
-    // Initial load
-    appOpenAd.load();
+    // The SDK must finish initialising before the first App Open request. If
+    // the request starts too early, a slow cold-start can miss the splash
+    // window entirely and the loaded ad will never be presented.
+    mobileAds()
+      .initialize()
+      .then(() => appOpenAd.load())
+      .catch((err) => {
+        console.log('MobileAds initialization error:', err);
+      });
 
     let previousAppState = AppState.currentState;
 

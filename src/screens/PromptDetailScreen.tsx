@@ -90,7 +90,7 @@ const ReelItem = ({
   screenHeight: number;
   screenWidth: number;
 }) => {
-  const { isFavorite, toggleFavorite, showInterstitialAd } = useAppContext();
+  const { isFavorite, toggleFavorite, showInterstitialAd, recordPromptEngagement } = useAppContext();
   const meta = getPromptDisplayMeta(item.id, item.category);
   const favored = isFavorite(item.id);
   const [promptModalVisible, setPromptModalVisible] = React.useState(false);
@@ -112,6 +112,7 @@ const ReelItem = ({
     logCopyPrompt(item.id, meta.title);
     showCopiedToast();
     triggerCopyAPI();
+    recordPromptEngagement(item.category);
     showInterstitialAd();
   };
 

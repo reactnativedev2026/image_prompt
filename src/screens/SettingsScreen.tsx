@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -8,6 +8,8 @@ import {
   Alert,
   Share as RNShare,
   Modal,
+  Switch,
+  Linking,
 } from 'react-native';
 import { useAppContext } from '../store/AppContext';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
@@ -15,13 +17,42 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../theme/colors';
 import LinearGradient from 'react-native-linear-gradient';
 import { PLAY_STORE_URL } from '../constants';
+import {
+  arePersonalizedNotificationsEnabled,
+  disablePersonalizedNotifications,
+  enablePersonalizedNotifications,
+} from '../utils/notifications';
 
 export const SettingsScreen = () => {
-  const { clearFavorites } = useAppContext();
+  const { clearFavorites, categoryAffinities } = useAppContext();
   const insets = useSafeAreaInsets();
   const [privacyVisible, setPrivacyVisible] = useState(false);
   const [aboutVisible, setAboutVisible] = useState(false);
   const [termsVisible, setTermsVisible] = useState(false);
+  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
+  const topCategory = useMemo(() => Object.entries(categoryAffinities)
+    .sort(([, firstScore], [, secondScore]) => secondScore - firstScore)[0]?.[0], [categoryAffinities]);
+
+  useEffect(() => {
+    arePersonalizedNotificationsEnabled().then(setNotificationsEnabled).catch(() => {});
+  }, []);
+
+  const handleNotificationChange = async (enabled: boolean) => {
+    if (!enabled) {
+      await disablePersonalizedNotifications();
+      setNotificationsEnabled(false);
+      return;
+    }
+    if (!topCategory) {
+      Alert.alert('Choose your interests first', 'Copy or save a prompt first so we can send relevant reminders only.');
+      return;
+    }
+    const granted = await enablePersonalizedNotifications(topCategory);
+    setNotificationsEnabled(granted);
+    if (!granted) {
+      Alert.alert('Notifications are off', 'Allow notifications in your device settings to receive personalised prompt reminders.');
+    }
+  };
 
   const handleClearFavorites = () => {
     Alert.alert(
@@ -43,6 +74,10 @@ export const SettingsScreen = () => {
     } catch (e: any) {
       console.error(e.message);
     }
+  };
+
+  const handleWhatsAppSupport = () => {
+    Linking.openURL('https://wa.me/919407891048?text=Hi%2C%20I%20need%20help%20with%20Pro%20Prompt%20Generator.');
   };
 
   return (
@@ -109,6 +144,35 @@ export const SettingsScreen = () => {
             <Text style={styles.settingsLabel}>Share App</Text>
             <Icon name="chevron-right" size={20} color="#64748B" />
           </TouchableOpacity>
+
+          <TouchableOpacity style={styles.settingsRow} activeOpacity={0.7} onPress={handleWhatsAppSupport}>
+            <View style={[styles.iconContainer, { backgroundColor: '#25D36618' }]}>
+              <Icon name="whatsapp" size={20} color="#25D366" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.settingsLabel}>WhatsApp Support</Text>
+              <Text style={styles.settingsHint}>Chat with us for help</Text>
+            </View>
+            <Icon name="chevron-right" size={20} color="#64748B" />
+          </TouchableOpacity>
+
+          <View style={styles.settingsRow}>
+            <View style={[styles.iconContainer, { backgroundColor: '#A15DFB15' }]}>
+              <Icon name="bell-outline" size={20} color="#A15DFB" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.settingsLabel}>Personalised reminders</Text>
+              <Text style={styles.settingsHint}>
+                {topCategory ? `Fresh ${topCategory} prompts, twice a week` : 'Save a prompt to personalise reminders'}
+              </Text>
+            </View>
+            <Switch
+              value={notificationsEnabled}
+              onValueChange={handleNotificationChange}
+              trackColor={{ false: '#334155', true: '#8A2BE2' }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
 
           <TouchableOpacity style={styles.settingsRow} activeOpacity={0.7} onPress={() => setPrivacyVisible(true)}>
             <View style={[styles.iconContainer, { backgroundColor: '#3B82F615' }]}>
@@ -463,6 +527,7 @@ const styles = StyleSheet.create({
     color: '#CBD5E1',
     fontWeight: '600',
   },
+  settingsHint: { color: '#64748B', fontSize: 11, marginTop: 2 },
 
   // Modal styles for Privacy Policy
   modalOverlay: {

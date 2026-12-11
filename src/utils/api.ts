@@ -1,4 +1,5 @@
 import axios from 'axios';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export const BASE_URL = 'https://prompttrending.online';
 
@@ -7,6 +8,30 @@ export const api = axios.create({
   headers: {
     'Content-Type': 'application/json',
   },
+});
+
+// Anonymous, random installation ID. It lets the backend personalise the feed
+// without asking the user to create an account or sending personal details.
+const INSTALLATION_ID_KEY = 'PROMPT_APP_INSTALLATION_ID_V1';
+let installationIdPromise: Promise<string> | null = null;
+
+const getInstallationId = (): Promise<string> => {
+  if (!installationIdPromise) {
+    installationIdPromise = AsyncStorage.getItem(INSTALLATION_ID_KEY).then(async storedId => {
+      if (storedId) return storedId;
+      const newId = `pp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}_${Math.random().toString(36).slice(2)}`;
+      await AsyncStorage.setItem(INSTALLATION_ID_KEY, newId);
+      return newId;
+    });
+  }
+  return installationIdPromise;
+};
+
+api.interceptors.request.use(async config => {
+  const installationId = await getInstallationId();
+  config.headers = config.headers || {};
+  (config.headers as any)['X-Device-ID'] = installationId;
+  return config;
 });
 
 export interface ApiPrompt {
